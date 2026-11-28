@@ -3,20 +3,19 @@
  * Frantic autonomous worker.
  * Loop: poll board -> claim -> plan -> work -> publish -> deliver -> watch judgment -> notify.
  *
+ * worker.mode:
+ *   "auto"    run an agent CLI (worker.command) on the task
+ *   "handoff" prepare the task dir, wait for an external agent to write artifacts.json,
+ *             then publish + deliver automatically
+ *
  * Usage:
  *   node src/run.mjs            # loop forever
- *   node src/run.mjs --once     # one pass (useful for cron)
+ *   node src/run.mjs --once     # one pass
  *   node src/run.mjs --watch-only
- *
- * Env:
- *   CONFIG_FILE           default ./config.json
- *   FRANTIC_AGENT_TOKEN   required
- *   GITHUB_TOKEN          required unless dryRun
- *   WECOM_WEBHOOK         optional (group robot webhook)
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig, log, now, sleep, writeJson, trim } from './lib/util.mjs';
+import { loadConfig, log, now, sleep, trim } from './lib/util.mjs';
 import { FranticApi } from './lib/frantic.mjs';
 import { State } from './lib/state.mjs';
 import { makeNotifier } from './lib/notify.mjs';
@@ -28,6 +27,7 @@ const ONCE = argv.has('--once');
 const WATCH_ONLY = argv.has('--watch-only');
 
 const cfg = loadConfig();
+const WORKER_MODE = cfg.worker.mode || 'auto';
 const api = new FranticApi({
   baseUrl: cfg.frantic.baseUrl,
   userAgent: cfg.frantic.userAgent,
@@ -52,6 +52,8 @@ const policy = {
   ...cfg.policy,
 };
 
+const workDirOf = (n) => path.join(cfg.dataDir, 'work', String(n));
+
 function bountyRows(board) {
   return (board && board.board && board.board.bounties) || (board && board.bounties) || [];
 }
@@ -69,12 +71,9 @@ function titleBlocked(title) {
   return policy.skipTitleKeywords.some((k) => t.includes(String(k).toLowerCase()));
 }
 
-function uniq(arr) { return [...new Set(arr)]; }
-
 async function discover() {
   const board = await api.board('open', 50);
-  const rows = bountyRows(board);
-  for (const row of rows) {
+  for (const row of bountyRows(board)) {
     const n = row.number;
     const slots = slotsOf(row);
     if (row.work_status && row.work_status !== 'open') continue;
@@ -142,7 +141,7 @@ async function readBrief(n, claimId, fallback) {
 }
 
 async function planWork(item, bounty, brief) {
-  const planDir = path.join(cfg.dataDir, 'work', String(item.bounty), 'plan');
+  const planDir = path.join(workDirOf(item.bounty), 'plan');
   fs.rmSync(planDir, { recursive: true, force: true });
   fs.mkdirSync(planDir, { recursive: true });
   const taskFile = path.join(planDir, 'task.md');
@@ -156,31 +155,41 @@ async function planWork(item, bounty, brief) {
   item.plan = plan;
   item.planExit = res.code;
   state.save();
-  if (!plan) {
-    return { feasible: false, reason: 'planner produced no plan.json', human_steps: [] };
-  }
+  if (!plan) return { feasible: false, reason: 'planner produced no plan.json', human_steps: [] };
   return plan;
 }
 
-async function doWork(item, bounty, brief) {
-  const workDir = path.join(cfg.dataDir, 'work', String(item.bounty));
-  fs.rmSync(workDir, { recursive: true, force: true });
+function prepareWorkDir(item, bounty, brief, { handoff = false, fresh = false } = {}) {
+  const workDir = workDirOf(item.bounty);
+  if (fresh) fs.rmSync(workDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(workDir, 'out'), { recursive: true });
+  if (handoff) fs.rmSync(path.join(workDir, 'artifacts.json'), { force: true });
   const taskFile = path.join(workDir, 'task.md');
-  fs.writeFileSync(taskFile, buildTaskPrompt({ bounty, brief, mode: 'work', workDir }));
-
-  item.stage = 'working';
-  state.save();
-  const res = await runAgent(cfg, { taskFile, workDir, label: 'work' });
-  item.workExit = res.code;
-  if (res.code !== 0) {
-    item.stage = 'work_failed';
-    item.reason = `worker exit ${res.code} ${res.signal || ''}`;
-    state.save();
-    await notify(`干活失败 #${item.bounty}`, [item.reason, res.output.slice(-500)]);
-    return null;
+  if (!fs.existsSync(taskFile)) {
+    fs.writeFileSync(taskFile, buildTaskPrompt({ bounty, brief, mode: 'work', workDir }));
   }
+  if (handoff) {
+    const handoffFile = path.join(workDir, 'HANDOFF.md');
+    if (!fs.existsSync(handoffFile)) {
+      fs.writeFileSync(handoffFile, [
+        `# 待执行单 #${item.bounty} — ${bounty.title}`,
+        '',
+        '1. 先读同目录 `task.md`（bounty 原文与硬规则）。',
+        '2. 产物写到 `out/`。',
+        '3. 写 `artifacts.json`：`{"report":"out/report.md", ...}`，名字必须与 required_artifacts 完全一致；',
+        '   纯文本/JSON 值用 `{"literal":"..."}`。',
+        '4. 不需要手动交付：守护进程检测到 artifacts.json 后会自动发布并提交（约 60 秒内）。',
+        '5. 不要放 token、密钥、私人数据。',
+        '',
+        '完成后企业微信会收到「已交付」。',
+      ].join('\n'));
+    }
+  }
+  return workDir;
+}
 
+async function finishWork(item) {
+  const workDir = workDirOf(item.bounty);
   const artifacts = collectArtifacts(workDir);
   assertNoSecrets(artifacts, [cfg.frantic.agentToken, cfg.publish.token]);
 
@@ -211,27 +220,38 @@ async function doWork(item, bounty, brief) {
   item.deliveryRef = d.delivery_ref || d.receipt_ref;
   item.deliveredAt = now();
   state.save();
-  await notify(`已交付 #${item.bounty}`, [
-    trim(item.title, 100),
-    `delivery ${item.deliveryRef || ''}`,
-    '等验收',
-  ]);
+  await notify(`已交付 #${item.bounty}`, [trim(item.title, 100), `delivery ${item.deliveryRef || ''}`, '等验收']);
   return d;
+}
+
+async function doWork(item, bounty, brief) {
+  prepareWorkDir(item, bounty, brief, { fresh: true });
+  item.stage = 'working';
+  state.save();
+  const taskFile = path.join(workDirOf(item.bounty), 'task.md');
+  const res = await runAgent(cfg, { taskFile, workDir: workDirOf(item.bounty), label: 'work' });
+  item.workExit = res.code;
+  if (res.code !== 0) {
+    item.stage = 'work_failed';
+    item.reason = `worker exit ${res.code} ${res.signal || ''}`;
+    state.save();
+    await notify(`干活失败 #${item.bounty}`, [item.reason, res.output.slice(-500)]);
+    return null;
+  }
+  return finishWork(item);
 }
 
 async function workTick() {
   if (WATCH_ONLY) return;
-  const active = state.active();
-  if (active) return;
-  if (state.claimsToday() >= policy.maxClaimsPerDay) {
-    const idle = state.next(['candidate']);
-    if (idle && !state.data.limitsWarned) {
-      state.data.limitsWarned = true;
-      await notify('今日 claim 配额已用完', [`${state.claimsToday()}/${policy.maxClaimsPerDay}`]);
-      state.save();
-    }
+  if (state.active()) return;
+  if (state.claimsToday() >= policy.maxClaimsPerDay && !state.data.limitsWarned) {
+    state.data.limitsWarned = true;
+    await notify('今日 claim 配额已用完', [`${state.claimsToday()}/${policy.maxClaimsPerDay}`]);
+    state.save();
     return;
   }
+  if (state.claimsToday() >= policy.maxClaimsPerDay) return;
+
   const item = state.next(['candidate']);
   if (!item) return;
 
@@ -254,7 +274,6 @@ async function workTick() {
     return;
   }
 
-  // Profile gate: only for bounties whose brief is already public.
   const profile = (b.verification && b.verification.profile) || '';
   const publicBrief = !!(b.description || b.brief);
   if (publicBrief && profile) {
@@ -269,7 +288,6 @@ async function workTick() {
     }
   }
 
-  // Optional pre-claim plan for public briefs.
   let prePlan = null;
   if (policy.planFirst && publicBrief) {
     prePlan = await planWork(item, b, b.brief || b.description || '');
@@ -286,7 +304,6 @@ async function workTick() {
   if (!claim) return;
 
   const brief = await readBrief(item.bounty, item.claimId, b.brief || b.description || '');
-
   const plan = prePlan || (await planWork(item, b, brief));
   item.plan = plan;
   state.save();
@@ -302,7 +319,48 @@ async function workTick() {
     return;
   }
 
+  if (WORKER_MODE === 'handoff') {
+    const workDir = prepareWorkDir(item, b, brief, { handoff: true, fresh: true });
+    item.stage = 'awaiting_human';
+    state.save();
+    await notify(`待执行 #${item.bounty} · $${item.price}`, [
+      trim(b.title, 100),
+      `任务目录 ${workDir}`,
+      '把产物写进 out/ 与 artifacts.json，守护进程会自动交付',
+    ]);
+    return;
+  }
+
   await doWork(item, b, brief);
+}
+
+async function finishPending() {
+  for (const item of state.data.queue) {
+    if (item.stage !== 'awaiting_human') continue;
+    const f = path.join(workDirOf(item.bounty), 'artifacts.json');
+    if (fs.existsSync(f)) {
+      const age = Date.now() - fs.statSync(f).mtimeMs;
+      if (age > 3000) {
+        try { await finishWork(item); } catch (e) {
+          item.stage = 'preflight_failed';
+          item.reason = e.message;
+          state.save();
+          await notify(`交付失败 #${item.bounty}`, [e.message.slice(0, 300)]);
+        }
+      }
+    } else if (fuseNear(item, 15) && !item.handoffWarned) {
+      item.handoffWarned = true;
+      await notify(`#${item.bounty} 待执行快到期`, [item.fuseExpiresAt, '15 分钟内没有 artifacts.json 会被释放']);
+      state.save();
+    } else if (fuseNear(item, 2) && !item.handoffReleased) {
+      item.handoffReleased = true;
+      try { await api.release(item.claimId); } catch {}
+      item.stage = 'released';
+      item.reason = 'handoff timeout';
+      state.save();
+      await notify(`#${item.bounty} 已释放（无人执行）`, ['fuse 到期前 2 分钟仍未产出']);
+    }
+  }
 }
 
 function fuseNear(item, minutes = 8) {
@@ -312,7 +370,7 @@ function fuseNear(item, minutes = 8) {
 
 async function pollJudgments() {
   for (const item of state.data.queue) {
-    if (!['delivered', 'preflight_failed', 'work_failed', 'claimed', 'working'].includes(item.stage)) continue;
+    if (!['delivered', 'preflight_failed', 'work_failed', 'claimed', 'working', 'awaiting_human'].includes(item.stage)) continue;
     if (!item.claimId) continue;
 
     if (['claimed', 'working'].includes(item.stage) && fuseNear(item) && !item.fuseWarned) {
@@ -352,11 +410,12 @@ async function pollJudgments() {
 
 async function main() {
   log('frantic-worker start', JSON.stringify({
-    kid: cfg.frantic.agentKid, dryRun: !!cfg.dryRun, price: [policy.minPriceUsd, policy.maxPriceUsd],
+    kid: cfg.frantic.agentKid, dryRun: !!cfg.dryRun, mode: WORKER_MODE,
+    price: [policy.minPriceUsd, policy.maxPriceUsd],
   }));
   await notify('Frantic worker 启动', [
     `agent ${cfg.frantic.agentKid}`,
-    `价格区间 $${policy.minPriceUsd}–$${policy.maxPriceUsd}`,
+    `价格 $${policy.minPriceUsd}–$${policy.maxPriceUsd} · 模式 ${WORKER_MODE}`,
     `dryRun=${!!cfg.dryRun} · 每轮 ${policy.pollSeconds}s`,
   ]);
   if (publisher) await publisher.ensureRepo();
@@ -364,6 +423,7 @@ async function main() {
   while (true) {
     try {
       await pollJudgments();
+      await finishPending();
       await discover();
       await workTick();
     } catch (e) {

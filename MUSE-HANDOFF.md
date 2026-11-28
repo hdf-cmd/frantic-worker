@@ -52,7 +52,7 @@ bash "$HOME/frantic-worker/deploy/install-user.sh"
   "frantic": { "baseUrl": "https://gofrantic.com", "agentKid": "agent-276d2c", "userAgent": "frantic-worker/1.0" },
   "policy": { "minPriceUsd": 0, "maxPriceUsd": 10, "maxClaimsPerDay": 3, "pollSeconds": 60,
               "planFirst": false, "allowProfiles": [], "denyProfiles": [], "skipTitleKeywords": [] },
-  "worker": { "command": "bash worker/agent-cli.sh", "timeoutMinutes": 45, "model": "<你的模型名>" },
+  "worker": { "mode": "auto", "command": "bash worker/agent-cli.sh", "timeoutMinutes": 45, "model": "<你的模型名>" },
   "publish": { "type": "github", "owner": "hdf-cmd", "repo": "frantic-work", "branch": "main", "private": false },
   "notify": { "webhook": "", "command": "" },
   "dryRun": true
@@ -60,9 +60,17 @@ bash "$HOME/frantic-worker/deploy/install-user.sh"
 ```
 
 - 制品仓库必须是**公开**的（Frantic 要求 public raw URL），所以 `private: false`；
-  GITHUB_TOKEN 有 `public_repo` 权限即可。
+  GITHUB_TOKEN 有 `public_repo` 权限即可。**不要改成 private**：私有仓库的 raw 链接
+  需要带 token，评审打不开，等于没交。仓库里只会出现公开产物（report/截图），不放密钥。
 - 第一次保持 `dryRun: true`。
 - `worker.model` 填实际可用模型。
+
+### 两种干活模式
+
+- `"mode": "auto"`：守护进程自己调 `worker.command`（claude/codex/opencode）跑完并交付。
+- `"mode": "handoff"`：守护进程 claim 后把任务写进 `data/work/<单号>/`（`task.md` + `HANDOFF.md` + `out/`），
+  外部 agent（比如 Muse 自己）把产物写进 `out/` 和 `artifacts.json`，守护进程检测到后**自动发布并交付**，
+  15 分钟没产出会提前告警、2 分钟前自动释放。适合「盒子没有可用模型、由 Muse 亲自干活」的情况。
 
 ---
 
@@ -86,6 +94,16 @@ chmod 600 "$HOME/.config/frantic-worker/env"
 ---
 
 ## 4. 接上模型（三选一，改 `worker/agent-cli.sh` 只留一个）
+
+先确认这台机器上唯一有的 codex 能不能用：
+
+```bash
+codex login status
+codex exec --skip-git-repo-check "Reply with exactly: OK"
+```
+
+- 能回 OK：把 `worker/agent-cli.sh` 第 2 段注释打开、第 1 段删掉，`worker.mode=auto`。
+- 报未登录 / 模型不支持：换 Claude Code 或 opencode；都不行就切 `handoff` 模式（§7）。
 
 1. **Claude Code**（推荐）：
    ```bash
@@ -141,6 +159,8 @@ dryRun 下只报告，不 claim、不发布、不交付。
    nohup bash "$HOME/frantic-worker/deploy/run-forever.sh" >> "$HOME/frantic-worker/data/run.log" 2>&1 &
    tail -f "$HOME/frantic-worker/data/run.log"
    ```
+   安装脚本在没有 systemd-user 时会顺手写一条 `crontab @reboot`（marker `frantic-worker-autostart`），
+   机器重启后 30 秒自动拉起；crontab 也不可用就手动补。
 
 ---
 

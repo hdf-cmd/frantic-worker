@@ -63,4 +63,9 @@ no systemd --user here. Run it under nohup or tmux:
   nohup bash $APP_DIR/deploy/run-forever.sh >> $APP_DIR/data/run.log 2>&1 &
 after a rebuild: re-clone + re-run deploy/install-user.sh + re-fill $ENV_DIR/env
 EOF
+  if command -v crontab >/dev/null 2>&1; then
+    LINE="@reboot sleep 30; APP_DIR=$APP_DIR bash $APP_DIR/deploy/run-forever.sh >> $APP_DIR/data/run.log 2>&1 # frantic-worker-autostart"
+    ( crontab -l 2>/dev/null | grep -v 'frantic-worker-autostart'; echo "$LINE" ) | crontab -
+    echo "crontab @reboot installed (marker: frantic-worker-autostart)"
+  fi
 fi

@@ -15,6 +15,7 @@
     "skipTitleKeywords": []
   },
   "worker": {
+    "mode": "auto",
     "command": "bash worker/agent-cli.sh",
     "timeoutMinutes": 45,
     "model": "claude-sonnet-4-5"
