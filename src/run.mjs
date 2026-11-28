@@ -55,6 +55,13 @@ const policy = {
 
 const workDirOf = (n) => path.join(cfg.dataDir, 'work', String(n));
 
+// Stages that must not be re-enqueued by discovery: in-flight or already decided.
+const SKIP_STAGES = new Set([
+  'candidate', 'claimed', 'working', 'delivered', 'awaiting_human', 'preflight_failed',
+  'unavailable', 'released', 'skip_profile', 'skip_plan', 'rejected',
+]);
+const queuedFor = (n) => state.data.queue.some((q) => q.bounty === n && SKIP_STAGES.has(q.stage));
+
 function bountyRows(board) {
   return (board && board.board && board.board.bounties) || (board && board.bounties) || [];
 }
@@ -83,7 +90,7 @@ async function discover() {
     const price = priceOf(row);
     if (price < policy.minPriceUsd || price > policy.maxPriceUsd) continue;
     if (titleBlocked(row.title)) continue;
-    if (state.data.queue.some((q) => q.bounty === n && q.stage !== 'done')) continue;
+    if (queuedFor(n)) continue;
 
     state.enqueue({ bounty: n, title: row.title, price, slots: slots.available, stage: 'candidate', at: now() });
     if (!state.seen(n)) {
@@ -103,7 +110,7 @@ async function discover() {
 async function discoverWatched() {
   for (const n of policy.watchBounties || []) {
     if (state.hasClaim(n)) continue;
-    if (state.data.queue.some((q) => q.bounty === n && q.stage !== 'done')) continue;
+    if (queuedFor(n)) continue;
     try {
       const b = (await api.bounty(n)).bounty;
       const slots = slotsOf(b);

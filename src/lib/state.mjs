@@ -7,6 +7,8 @@ const EMPTY = () => ({
   limits: { day: '', claimsToday: 0 },
 });
 
+const LIVE = ['candidate', 'claimed', 'working', 'delivered', 'awaiting_human', 'preflight_failed'];
+
 export class State {
   constructor(file) {
     this.file = file;
@@ -49,7 +51,7 @@ export class State {
   }
 
   enqueue(item) {
-    if (this.data.queue.some((q) => q.bounty === item.bounty && q.stage !== 'done')) return;
+    if (this.data.queue.some((q) => q.bounty === item.bounty && LIVE.includes(q.stage))) return;
     this.data.queue.push(item);
   }
 
