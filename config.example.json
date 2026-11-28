@@ -12,7 +12,8 @@
     "planFirst": false,
     "allowProfiles": [],
     "denyProfiles": [],
-    "skipTitleKeywords": []
+    "skipTitleKeywords": [],
+    "watchBounties": []
   },
   "worker": {
     "mode": "auto",

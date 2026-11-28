@@ -72,7 +72,7 @@ export async function runAgent(cfg, { taskFile, workDir, label = 'work' }) {
       ARTIFACTS_DIR: path.join(workDir, 'out'),
       WORKER_MODEL: cfg.worker.model || '',
     };
-    const p = spawn('bash', ['-lc', cmd], { cwd: workDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn('bash', ['-lc', cmd], { cwd: path.resolve('.'), env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     const cap = (d) => {
       out += d.toString();

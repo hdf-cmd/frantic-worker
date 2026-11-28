@@ -49,6 +49,7 @@ const publisher = !cfg.dryRun && cfg.publish.token
 const policy = {
   minPriceUsd: 0, maxPriceUsd: 10, maxClaimsPerDay: 3, pollSeconds: 60,
   planFirst: false, allowProfiles: [], denyProfiles: [], skipTitleKeywords: [],
+  watchBounties: [],
   ...cfg.policy,
 };
 
@@ -94,7 +95,32 @@ async function discover() {
       ]);
     }
   }
+  await discoverWatched();
   state.save();
+}
+
+/** Poll specific bounties directly, even when they are full and absent from the open board. */
+async function discoverWatched() {
+  for (const n of policy.watchBounties || []) {
+    if (state.hasClaim(n)) continue;
+    if (state.data.queue.some((q) => q.bounty === n && q.stage !== 'done')) continue;
+    try {
+      const b = (await api.bounty(n)).bounty;
+      const slots = slotsOf(b);
+      if (b.work_status === 'open' && Number(slots.available) > 0) {
+        state.enqueue({ bounty: n, title: b.title, price: b.price_usd, slots: slots.available, stage: 'candidate', at: now() });
+        if (!state.seen(n)) {
+          state.markSeen(n, { title: b.title, price: b.price_usd, at: now() });
+          await notify(`盯的单放位 #${n} · $${b.price_usd}`, [
+            trim(b.title, 120),
+            `空位 ${slots.available}/${slots.capacity}`,
+          ]);
+        }
+      }
+    } catch (e) {
+      log(`watched #${n}`, e.message);
+    }
+  }
 }
 
 async function claimBounty(item) {
