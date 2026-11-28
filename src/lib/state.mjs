@@ -58,7 +58,7 @@ export class State {
   }
 
   active() {
-    return this.data.queue.find((q) => ['claimed', 'working', 'delivered', 'preflight_failed'].includes(q.stage));
+    return this.data.queue.find((q) => ['claimed', 'working', 'delivered', 'preflight_failed', 'awaiting_human'].includes(q.stage));
   }
 
   done(n) {
