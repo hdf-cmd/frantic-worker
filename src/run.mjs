@@ -174,12 +174,13 @@ function prepareWorkDir(item, bounty, brief, { handoff = false, fresh = false } 
       fs.writeFileSync(handoffFile, [
         `# 待执行单 #${item.bounty} — ${bounty.title}`,
         '',
-        '1. 先读同目录 `task.md`（bounty 原文与硬规则）。',
-        '2. 产物写到 `out/`。',
-        '3. 写 `artifacts.json`：`{"report":"out/report.md", ...}`，名字必须与 required_artifacts 完全一致；',
+        '0. 先判断：只靠命令行+网络能不能做完？做不了就写 `abort.json`：',
+        '   `{"reason":"为什么做不了","human_steps":["需要人做什么"]}` —— 守护进程会立刻释放该 claim 并上报原因。',
+        '1. 能做：先读同目录 `task.md`（bounty 原文与硬规则），产物写到 `out/`。',
+        '2. 写 `artifacts.json`：`{"report":"out/report.md", ...}`，名字必须与 required_artifacts 完全一致；',
         '   纯文本/JSON 值用 `{"literal":"..."}`。',
-        '4. 不需要手动交付：守护进程检测到 artifacts.json 后会自动发布并提交（约 60 秒内）。',
-        '5. 不要放 token、密钥、私人数据。',
+        '3. 不需要手动交付：守护进程检测到 artifacts.json 后会自动发布并提交（约 60 秒内）。',
+        '4. 不要放 token、密钥、私人数据。',
         '',
         '完成后企业微信会收到「已交付」。',
       ].join('\n'));
@@ -304,6 +305,21 @@ async function workTick() {
   if (!claim) return;
 
   const brief = await readBrief(item.bounty, item.claimId, b.brief || b.description || '');
+
+  // Handoff mode: no local model needed. The external agent judges feasibility itself
+  // (writes abort.json to release) and produces artifacts.json to deliver.
+  if (WORKER_MODE === 'handoff') {
+    const workDir = prepareWorkDir(item, b, brief, { handoff: true, fresh: true });
+    item.stage = 'awaiting_human';
+    state.save();
+    await notify(`待执行 #${item.bounty} · $${item.price}`, [
+      trim(b.title, 100),
+      `任务目录 ${workDir}`,
+      '产物写 out/ + artifacts.json；做不了写 abort.json；守护进程自动交付/释放',
+    ]);
+    return;
+  }
+
   const plan = prePlan || (await planWork(item, b, brief));
   item.plan = plan;
   state.save();
@@ -337,7 +353,19 @@ async function workTick() {
 async function finishPending() {
   for (const item of state.data.queue) {
     if (item.stage !== 'awaiting_human') continue;
-    const f = path.join(workDirOf(item.bounty), 'artifacts.json');
+    const workDir = workDirOf(item.bounty);
+    const abortFile = path.join(workDir, 'abort.json');
+    if (fs.existsSync(abortFile)) {
+      let reason = 'external agent aborted';
+      try { const a = JSON.parse(fs.readFileSync(abortFile, 'utf8')); reason = a.reason || reason; } catch {}
+      try { await api.release(item.claimId); } catch (e) { log('release failed', e.message); }
+      item.stage = 'released';
+      item.reason = reason;
+      state.save();
+      await notify(`外部执行者放弃 #${item.bounty}（已释放）`, [trim(reason, 300)]);
+      continue;
+    }
+    const f = path.join(workDir, 'artifacts.json');
     if (fs.existsSync(f)) {
       const age = Date.now() - fs.statSync(f).mtimeMs;
       if (age > 3000) {
