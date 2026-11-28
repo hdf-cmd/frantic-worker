@@ -1,0 +1,6 @@
+data/
+config.json
+claude-settings.json
+.env
+*.log
+node_modules/
