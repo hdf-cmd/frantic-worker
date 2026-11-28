@@ -235,8 +235,15 @@ async function workTick() {
   const item = state.next(['candidate']);
   if (!item) return;
 
+  let b;
+  try {
+    b = (await api.bounty(item.bounty)).bounty;
+  } catch (e) {
+    log(`detail fetch failed #${item.bounty}`, e.message);
+    return;
+  }
+
   if (cfg.dryRun) {
-    const b = (await api.bounty(item.bounty)).bounty;
     item.stage = 'dry';
     item.detail = { title: b.title, visibility: b.visibility, required: b.required_artifacts };
     state.save();
@@ -247,13 +254,40 @@ async function workTick() {
     return;
   }
 
+  // Profile gate: only for bounties whose brief is already public.
+  const profile = (b.verification && b.verification.profile) || '';
+  const publicBrief = !!(b.description || b.brief);
+  if (publicBrief && profile) {
+    const denied = policy.denyProfiles.includes(profile);
+    const notAllowed = policy.allowProfiles.length > 0 && !policy.allowProfiles.includes(profile);
+    if (denied || notAllowed) {
+      item.stage = 'skip_profile';
+      item.reason = `profile ${profile} not allowed`;
+      state.save();
+      await notify(`跳过 #${item.bounty}（类型不在白名单）`, [trim(b.title, 100), item.reason]);
+      return;
+    }
+  }
+
+  // Optional pre-claim plan for public briefs.
+  let prePlan = null;
+  if (policy.planFirst && publicBrief) {
+    prePlan = await planWork(item, b, b.brief || b.description || '');
+    if (!prePlan.feasible) {
+      item.stage = 'skip_plan';
+      item.reason = prePlan.reason;
+      state.save();
+      await notify(`跳过 #${item.bounty}（预判做不了）`, [trim(prePlan.reason || '', 200)]);
+      return;
+    }
+  }
+
   const claim = await claimBounty(item);
   if (!claim) return;
 
-  const b = (await api.bounty(item.bounty)).bounty;
   const brief = await readBrief(item.bounty, item.claimId, b.brief || b.description || '');
 
-  const plan = await planWork(item, b, brief);
+  const plan = prePlan || (await planWork(item, b, brief));
   item.plan = plan;
   state.save();
   if (!plan.feasible) {
