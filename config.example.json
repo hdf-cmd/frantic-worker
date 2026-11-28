@@ -24,7 +24,7 @@
     "owner": "hdf-cmd",
     "repo": "frantic-work",
     "branch": "main",
-    "private": true
+    "private": false
   },
   "notify": {
     "webhook": "",

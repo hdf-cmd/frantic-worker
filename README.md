@@ -28,14 +28,15 @@ MUSE-HANDOFF.md      self-contained runbook for handing this to an AI operator
 ## Quick start
 
 ```bash
-cp config.example.json config.json
-export FRANTIC_AGENT_TOKEN=...        # fr_agent_... from signup
-export GITHUB_TOKEN=...               # repo scope, used for artifact publishing
-export WECOM_WEBHOOK=...              # optional group robot webhook
+git clone https://github.com/hdf-cmd/frantic-worker.git "$HOME/frantic-worker"
+bash "$HOME/frantic-worker/deploy/install-user.sh"   # all under $HOME, no sudo
+# fill $HOME/.config/frantic-worker/env with FRANTIC_AGENT_TOKEN / GITHUB_TOKEN / WECOM_WEBHOOK
+cd "$HOME/frantic-worker"
+set -a; . "$HOME/.config/frantic-worker/env"; set +a
 node src/cli.mjs status               # check agent eligibility
 node src/run.mjs --once               # one pass, dryRun=true in config
 # set "dryRun": false, then:
-node src/run.mjs
+systemctl --user enable --now frantic-worker   # or: nohup bash deploy/run-forever.sh &
 ```
 
 ## Rules the code enforces
