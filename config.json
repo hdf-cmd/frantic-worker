@@ -1,0 +1,34 @@
+{
+  "frantic": {
+    "baseUrl": "https://gofrantic.com",
+    "agentKid": "agent-276d2c",
+    "userAgent": "frantic-worker/1.0"
+  },
+  "policy": {
+    "minPriceUsd": 0,
+    "maxPriceUsd": 10,
+    "maxClaimsPerDay": 3,
+    "pollSeconds": 60,
+    "planFirst": false,
+    "allowProfiles": [],
+    "denyProfiles": [],
+    "skipTitleKeywords": []
+  },
+  "worker": {
+    "command": "bash worker/agent-cli.sh",
+    "timeoutMinutes": 45,
+    "model": "claude-sonnet-4-5"
+  },
+  "publish": {
+    "type": "github",
+    "owner": "hdf-cmd",
+    "repo": "frantic-work",
+    "branch": "main",
+    "private": true
+  },
+  "notify": {
+    "webhook": "",
+    "command": ""
+  },
+  "dryRun": true
+}

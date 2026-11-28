@@ -1,0 +1,13 @@
+{
+  "name": "frantic-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/run.mjs",
+    "once": "node src/run.mjs --once",
+    "watch": "node src/run.mjs --watch-only",
+    "selftest": "node test/selftest.mjs"
+  }
+}

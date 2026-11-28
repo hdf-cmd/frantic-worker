@@ -1,0 +1,20 @@
+[Unit]
+Description=Frantic autonomous bounty worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=frantic
+Group=frantic
+WorkingDirectory=/opt/frantic-worker
+EnvironmentFile=/etc/frantic-worker/env
+ExecStart=/usr/bin/env node src/run.mjs
+Restart=always
+RestartSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
